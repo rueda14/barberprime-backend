@@ -1,15 +1,17 @@
 // db.js
-import pkg from 'pg';
+import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
+
 dotenv.config();
 
-const { Pool } = pkg;
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false } // necessário para Supabase
-});
+if (!supabaseUrl || !supabaseServiceRoleKey) {
+  console.error('Erro: SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY não definidos no .env');
+  process.exit(1);
+}
 
-export default {
-  query: (text, params) => pool.query(text, params),
-};
+const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
+
+export default supabase;

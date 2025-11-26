@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
-import db from './db.js';
+import supabase from './db.js';
 
 dotenv.config();
 
@@ -11,11 +11,26 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// ================================
-// ROTAS DE USUÁRIOS (RF01 + RF02)
-// ================================
+// ----------------------------------------
+// LOG BÁSICO DAS REQUISIÇÕES
+// ----------------------------------------
+app.use((req, res, next) => {
+  console.log(`${req.method} ${req.url}`);
+  next();
+});
 
-// Cadastro de usuário
+// ----------------------------------------
+// ROTA RAIZ
+// ----------------------------------------
+app.get('/', (req, res) => {
+  res.send('API BarberPrime OK (Supabase Client)');
+});
+
+// ========================================
+// USUÁRIOS
+// ========================================
+
+// CADASTRAR
 app.post('/usuarios', async (req, res) => {
   const { nome, email, senha } = req.body;
 
@@ -24,34 +39,50 @@ app.post('/usuarios', async (req, res) => {
   }
 
   try {
-    // Verifica se email já existe
-    const existe = await db.query(
-      'SELECT id FROM usuarios WHERE email = $1',
-      [email]
-    );
+    // Verifica email duplicado
+    const { data: existentes, error: erroBusca } = await supabase
+      .from('usuarios')
+      .select('id')
+      .eq('email', email);
 
-    if (existe.rowCount > 0) {
+    if (erroBusca) {
+      console.error('Erro ao verificar e-mail:', erroBusca);
+      return res.status(500).json({ erro: 'Erro interno ao verificar usuário.' });
+    }
+
+    if (existentes && existentes.length > 0) {
       return res.status(400).json({ erro: 'E-mail já cadastrado.' });
     }
 
     const senhaHash = await bcrypt.hash(senha, 10);
 
-    const result = await db.query(
-      'INSERT INTO usuarios (nome, email, senha_hash) VALUES ($1, $2, $3) RETURNING id, nome, email',
-      [nome, email, senhaHash]
-    );
+    const { data, error } = await supabase
+      .from('usuarios')
+      .insert({
+        nome,
+        email,
+        senha_hash: senhaHash
+      })
+      .select('id, nome, email')
+      .single();
+
+    if (error) {
+      console.error('Erro ao inserir usuário:', error);
+      return res.status(500).json({ erro: 'Erro ao cadastrar usuário.' });
+    }
 
     return res.status(201).json({
       mensagem: 'Usuário cadastrado com sucesso.',
-      usuario: result.rows[0]
+      usuario: data
     });
+
   } catch (err) {
-    console.error('Erro ao cadastrar usuário:', err);
-    return res.status(500).json({ erro: 'Erro interno ao cadastrar usuário.' });
+    console.error('Erro inesperado:', err);
+    return res.status(500).json({ erro: 'Erro inesperado ao cadastrar usuário.' });
   }
 });
 
-// Login de usuário
+// LOGIN
 app.post('/login', async (req, res) => {
   const { email, senha } = req.body;
 
@@ -60,98 +91,177 @@ app.post('/login', async (req, res) => {
   }
 
   try {
-    const result = await db.query(
-      'SELECT * FROM usuarios WHERE email = $1',
-      [email]
-    );
+    const { data: usuarios, error } = await supabase
+      .from('usuarios')
+      .select('*')
+      .eq('email', email)
+      .limit(1);
 
-    if (result.rowCount === 0) {
+    if (error) {
+      console.error('Erro ao buscar usuário:', error);
+      return res.status(500).json({ erro: 'Erro interno ao buscar usuário.' });
+    }
+
+    if (!usuarios || usuarios.length === 0) {
       return res.status(401).json({ erro: 'Usuário ou senha inválidos.' });
     }
 
-    const usuario = result.rows[0];
+    const usuario = usuarios[0];
 
-    const confere = await bcrypt.compare(senha, usuario.senha_hash);
-    if (!confere) {
+    const senhaConfere = await bcrypt.compare(senha, usuario.senha_hash);
+
+    if (!senhaConfere) {
       return res.status(401).json({ erro: 'Usuário ou senha inválidos.' });
     }
 
-    // Sem JWT: só devolvemos os dados básicos
     return res.json({
       mensagem: 'Login realizado com sucesso.',
-      usuario: {
-        id: usuario.id,
-        nome: usuario.nome,
-        email: usuario.email
-      }
+      usuario: { id: usuario.id, nome: usuario.nome, email: usuario.email }
     });
+
   } catch (err) {
-    console.error('Erro no login:', err);
+    console.error('Erro inesperado no login:', err);
     return res.status(500).json({ erro: 'Erro interno ao realizar login.' });
   }
 });
 
-// ================================
-// ROTAS DE AGENDAMENTOS (já tinham)
-// ================================
+// ========================================
+// AGENDAMENTOS
+// ========================================
 
-// Criar agendamento
+// CRIAR AGENDAMENTO
 app.post('/agendamentos', async (req, res) => {
-  const {
-    nome_cliente,
-    email,
-    telefone,
-    servico,
-    data,
-    hora,
-    observacoes
-  } = req.body;
+  const { nome_cliente, email, telefone, servico, data, hora, observacoes } = req.body;
 
   try {
-    const result = await db.query(
-      `INSERT INTO agendamentos
-      (nome_cliente, email, telefone, servico, data, hora, observacoes)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)
-      RETURNING *`,
-      [nome_cliente, email, telefone, servico, data, hora, observacoes]
-    );
+    const { data: inserido, error } = await supabase
+      .from('agendamentos')
+      .insert({
+        nome_cliente,
+        email,
+        telefone,
+        servico,
+        data,
+        hora,
+        observacoes
+      })
+      .select('*')
+      .single();
 
-    res.json(result.rows[0]);
+    if (error) {
+      console.error('Erro ao criar agendamento:', error);
+      return res.status(500).json({ erro: 'Erro ao criar agendamento.' });
+    }
+
+    return res.status(201).json(inserido);
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ erro: "Erro ao criar agendamento" });
+    console.error('Erro inesperado ao criar agendamento:', err);
+    return res.status(500).json({ erro: 'Erro inesperado ao criar agendamento.' });
   }
 });
 
-// Listar agendamentos
+// LISTAR AGENDAMENTOS
 app.get('/agendamentos', async (req, res) => {
   try {
-    const result = await db.query(
-      "SELECT * FROM agendamentos ORDER BY data, hora"
-    );
-    res.json(result.rows);
+    const { data, error } = await supabase
+      .from('agendamentos')
+      .select('*')
+      .order('data', { ascending: true })
+      .order('hora', { ascending: true });
+
+    if (error) {
+      console.error('Erro ao listar agendamentos:', error);
+      return res.status(500).json({ erro: 'Erro ao listar agendamentos.' });
+    }
+
+    return res.json(data || []);
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ erro: "Erro ao listar agendamentos" });
+    console.error('Erro inesperado ao listar agendamentos:', err);
+    return res.status(500).json({ erro: 'Erro inesperado ao listar agendamentos.' });
   }
 });
 
-// Deletar agendamento
+// DELETAR AGENDAMENTO
 app.delete('/agendamentos/:id', async (req, res) => {
+  const id = req.params.id;
+
   try {
-    await db.query("DELETE FROM agendamentos WHERE id = $1", [req.params.id]);
-    res.json({ mensagem: "Agendamento removido" });
+    const { error } = await supabase
+      .from('agendamentos')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      console.error('Erro ao deletar agendamento:', error);
+      return res.status(500).json({
+        erro: 'Erro ao deletar agendamento.',
+        detalhe: error.message
+      });
+    }
+
+    return res.json({ mensagem: 'Agendamento removido (se existia).' });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ erro: "Erro ao deletar agendamento" });
+    console.error('Erro inesperado ao deletar:', err);
+    return res.status(500).json({ erro: 'Erro inesperado ao deletar agendamento.' });
   }
 });
 
-// ================================
-// ================================
-const PORT = process.env.PORT || 3000;
+// ========================================
+// RELATÓRIO — AGRUPAMENTO EM JAVASCRIPT
+// ========================================
+
+app.get('/relatorio', async (req, res) => {
+  try {
+    const { data: filtroData } = req.query; // ?data=YYYY-MM-DD ou vazio
+
+    // pega todos os agendamentos
+    const { data, error } = await supabase
+      .from('agendamentos')
+      .select('*');
+
+    if (error) {
+      console.error('Erro ao buscar agendamentos para relatório:', error);
+      return res.status(500).json({ erro: 'Erro ao gerar relatório.' });
+    }
+
+    if (!data || data.length === 0) {
+      return res.json([]);
+    }
+
+    // filtrar opcionalmente pela data
+    const filtrados = filtroData
+      ? data.filter(a => a.data === filtroData)
+      : data;
+
+    // agrupar manualmente
+    const mapa = {};
+
+    for (const item of filtrados) {
+      const chave = `${item.data}||${item.servico}`;
+
+      if (!mapa[chave]) {
+        mapa[chave] = { data: item.data, servico: item.servico, count: 0 };
+      }
+
+      mapa[chave].count += 1;
+    }
+
+    return res.json(Object.values(mapa));
+
+  } catch (err) {
+    console.error('Erro inesperado no relatório:', err);
+    return res.status(500).json({ erro: 'Erro inesperado ao gerar relatório.' });
+  }
+});
+
+// ----------------------------------------
+// INICIAR SERVIDOR
+// ----------------------------------------
+const PORT = process.env.PORT || 3001;
 
 app.listen(PORT, () => {
   console.log(`Backend rodando na porta ${PORT}`);
 });
-
